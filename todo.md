@@ -17,3 +17,4 @@
 - [ ] Android Studio'da SDK 36'yı kur, targetSdk 36 + Billing 8 değişikliğinden sonra emülatörde genel bir tur at.
 - [ ] İlk AAB yüklendikten sonra Play imza SHA-1/SHA-256'larını Firebase'e ekle ve Play Integrity'yi bağla.
 - [ ] Play'de ödeme profilini aç, Plus ürünlerini ve lisans test kullanıcılarını kur (docs/play-console.md bölüm 6).
+- [ ] Planlar'da geçmiş planlar hiçbir yerden açılamıyor (geçmiş güne dokununca hep "Yeni plan" açılıyor); geçmiş planı açma/silme yolu tasarlanmalı.
