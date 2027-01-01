@@ -98,21 +98,25 @@ service cloud.firestore {
         && (!plusItem(i.get('play', '')) || i.get('play', '') == o.get('play', ''))
         && (!plusItem(i.get('sleep', '')) || i.get('sleep', '') == o.get('sleep', ''));
     }
-    // Care writes that leave the item fields alone skip the item checks (keeps the cat rule under the
-    // 1000-expression limit).
+    // Each part is checked only when it changes, to stay under the 1000-expression limit: a care write that wakes
+    // the cat clears sleepRefillMin but leaves the items alone, and must not pay for the item checks. Going over
+    // the limit denies the write.
     function validItems(d, o, plus) {
-      return !d.diff(o).affectedKeys().hasAny(['items', 'itemsAt', 'itemsNew', 'sleepRefillMin'])
-        || validItemsChange(d, o, plus);
+      let changed = d.diff(o).affectedKeys();
+      return (!changed.hasAny(['items', 'itemsAt', 'itemsNew']) || validItemsChange(d, o, plus))
+        && (!changed.hasAny(['sleepRefillMin']) || validSleepRefill(d.get('sleepRefillMin', null), plus));
+    }
+    // Only called when it changed, so 45 here is always a newly started Plus sleep.
+    function validSleepRefill(r, plus) {
+      return r == null || r == 60 || (r == 45 && plus);
     }
     function validItemsChange(d, o, plus) {
       let i = d.get('items', null);
       let oi = o.get('items', null);
-      let r = d.get('sleepRefillMin', null);
       return (i == null || (validItemMap(i) && (plus || noNewPlusItems(i, oi == null ? {} : oi))))
         && (d.get('itemsAt', null) == null || d.itemsAt is timestamp)
         && (d.get('itemsNew', null) == null
-            || (d.itemsNew is string && d.itemsNew.size() <= 32 && d.itemsNew.matches('^[a-z_]+$')))
-        && (r == null || r == 60 || (r == 45 && (plus || r == o.get('sleepRefillMin', null))));
+            || (d.itemsNew is string && d.itemsNew.size() <= 32 && d.itemsNew.matches('^[a-z_]+$')));
     }
     // "2026-11" for a timestamp (UTC), to check a day-off month against the server clock.
     function monthOf(t) {
@@ -150,19 +154,32 @@ service cloud.firestore {
     // protection is checked here: days off (freezeDays) only change together with freezeUsed counting up
     // by one in the current month (or starting at 1 in a new month), at most 2 a month; made-up days
     // (repairDays) and days off need an active Plus on the couple (plusActive). s = new map, o = old map.
+    // The care fields and the protection fields are each checked only when one of them changes (on create all
+    // of them do), to stay under the 1000-expression limit.
     function validStreak(s, o, plus) {
+      let changed = s.diff(o).affectedKeys();
       return s.keys().hasOnly(['count', 'best', 'lastCompleteDay', 'careDay', 'careBy', 'freezeMonth', 'freezeUsed',
                                'freezeDays', 'repairDays', 'brokenCount', 'brokenLast'])
-        && s.get('count', 0) is int && s.get('count', 0) >= 0
+        && (!changed.hasAny(['count', 'best', 'lastCompleteDay', 'careDay', 'careBy', 'brokenCount', 'brokenLast'])
+            || validStreakCare(s, o))
+        && (!changed.hasAny(['freezeMonth', 'freezeUsed', 'freezeDays', 'repairDays']) || validStreakProtection(s, o, plus));
+    }
+    function validStreakCare(s, o) {
+      return s.get('count', 0) is int && s.get('count', 0) >= 0
         && s.get('best', 0) is int && s.get('best', 0) >= 0
         && (s.get('lastCompleteDay', null) == null || isDay(s.lastCompleteDay))
         && (s.get('careDay', null) == null || isDay(s.careDay))
         && s.get('careBy', []) is list && s.get('careBy', []).size() <= 2
-        && s.get('freezeUsed', 0) is int && s.get('freezeUsed', 0) >= 0 && s.get('freezeUsed', 0) <= 2
-        && s.get('freezeDays', []) is list && s.get('freezeDays', []).size() <= 6
-        && s.get('repairDays', []) is list && s.get('repairDays', []).size() <= 6
         && s.get('brokenCount', 0) is int && s.get('brokenCount', 0) >= 0
         && (s.get('brokenLast', null) == null || isDay(s.brokenLast))
+        // A care day only moves to a day that is "today" somewhere at the server's time (no days ahead).
+        && (s.get('careDay', null) == o.get('careDay', null) || dayNearNow(s.careDay))
+        && (s.get('lastCompleteDay', null) == o.get('lastCompleteDay', null) || dayNearNow(s.lastCompleteDay));
+    }
+    function validStreakProtection(s, o, plus) {
+      return s.get('freezeUsed', 0) is int && s.get('freezeUsed', 0) >= 0 && s.get('freezeUsed', 0) <= 2
+        && s.get('freezeDays', []) is list && s.get('freezeDays', []).size() <= 6
+        && s.get('repairDays', []) is list && s.get('repairDays', []).size() <= 6
         && (s.get('freezeMonth', null) == null || (s.freezeMonth is string && s.freezeMonth.matches('^[0-9]{4}-[0-9]{2}$')))
         && (
           // No new day off: month and count stay as they were.
@@ -174,10 +191,7 @@ service cloud.firestore {
             && ((s.freezeMonth == o.get('freezeMonth', null) && s.freezeUsed == o.get('freezeUsed', 0) + 1)
                 || (s.freezeMonth != o.get('freezeMonth', null) && s.freezeUsed == 1)))
         )
-        && (s.get('repairDays', []) == o.get('repairDays', []) || plus)
-        // A care day only moves to a day that is "today" somewhere at the server's time (no days ahead).
-        && (s.get('careDay', null) == o.get('careDay', null) || dayNearNow(s.careDay))
-        && (s.get('lastCompleteDay', null) == o.get('lastCompleteDay', null) || dayNearNow(s.lastCompleteDay));
+        && (s.get('repairDays', []) == o.get('repairDays', []) || plus);
     }
     function validSignal(d, members) {
       return d.keys().hasOnly(['kind', 'emotion', 'mood', 'from', 'fromName', 'to', 'text', 'at', 'createdAt'])
@@ -477,9 +491,14 @@ service cloud.firestore {
       // cat/main (CatRepository). Written as a whole doc in a transaction, or merged for "wearing".
       // The streak map is checked against the stored one (days off / make-up need Plus, see validStreak).
       match /cat/{docId} {
-        allow create, update: if openCouple() && docId == 'main' && validCat(request.resource.data)
-          && catTimesOk(request.resource.data, resource == null ? {} : resource.data)
-          && catPlusOk(request.resource.data, resource == null ? {} : resource.data, plusActive());
+        // Create and update are separate, each starting with the cheap resource check: one write can be evaluated as
+        // both, and the two together must stay under the 1000-expression limit.
+        allow create: if resource == null && docId == 'main' && openCouple() && validCat(request.resource.data)
+          && catTimesOk(request.resource.data, {})
+          && catPlusOk(request.resource.data, {}, plusActive());
+        allow update: if resource != null && docId == 'main' && openCouple() && validCat(request.resource.data)
+          && catTimesOk(request.resource.data, resource.data)
+          && catPlusOk(request.resource.data, resource.data, plusActive());
       }
 
       // signals/{auto} (SignalRepository.send): heartbeat, nudge and "I did something" notices.

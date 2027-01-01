@@ -629,6 +629,38 @@ test("items: after Plus ends the stored choice stays, but nothing new", async ()
   await assertSucceeds(placeItems("alice", freeItems));
 });
 
+// The most expensive care write: every need, the sleep, the action and the care day change at once, on a couple with
+// Plus items whose trial is over. It used to go over the rules' 1000-expression limit and was denied.
+test("items: the first care after a long Plus sleep works once Plus is over", async () => {
+  await pairAB();
+  const old = Timestamp.fromMillis(Date.now() - 25 * DAY);
+  const oldNeed = { level: 40.5, at: old };
+  const act = (type, when) => ({ type, uid: "alice", name: "Alice", at: when });
+  const stored = {
+    name: "Mırmır", hunger: oldNeed, thirst: oldNeed, energy: oldNeed, love: oldNeed, sleepingSince: old,
+    lastAction: act("Sleep", old), recent: Array(10).fill(act("Pet", old)),
+    streak: { count: 5, best: 5, lastCompleteDay: dayIn(-36), careDay: today(), careBy: ["bob"], freezeMonth: "2026-11",
+      freezeUsed: 2, freezeDays: ["2026-11-27", "2026-11-28"], repairDays: ["2026-11-25"], brokenCount: 0, brokenLast: null },
+    items: { feed: "mama_sut", water: "su_cesme", play: "oyuncak_fare", sleep: "yatak_kutu" },
+    itemsAt: old, itemsNew: "yatak_kutu", sleepRefillMin: 45,
+  };
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await updateDoc(doc(ctx.firestore(), "couples", CODE), { plus: {
+      trialStart: Date.now() - 36 * DAY, until: null, source: "trial", product: null, buyerUid: "alice",
+      autoRenew: null, orderToken: null, giftNote: null,
+    } });
+    await setDoc(doc(ctx.firestore(), "couples", CODE, "cat", "main"), stored);
+  });
+  const now = act("Water", Timestamp.now());
+  const { sleepRefillMin, ...rest } = stored;
+  // The cat woke up by itself, so the app clears the sleep fields; both partners cared, so the streak moves too.
+  await assertSucceeds(setDoc(sub("alice", "cat", "main"), {
+    ...rest, hunger: need(), thirst: need(), energy: need(), love: need(), sleepingSince: null,
+    lastAction: now, recent: [now, ...stored.recent.slice(0, 9)],
+    streak: { ...stored.streak, count: 1, lastCompleteDay: today(), careBy: ["bob", "alice"], brokenCount: 5, brokenLast: dayIn(-36) },
+  }));
+});
+
 test("plus: an ended couple takes no plus writes", async () => {
   await pairAB();
   await assertSucceeds(endAsAlice());
